@@ -1,0 +1,9 @@
+.session.dpapi
+.env
+.env.*
+logs/
+reports/
+__pycache__/
+*.pyc
+.venv/
+work/

@@ -1,0 +1,90 @@
+name: 时间序列预测论文周报
+
+on:
+  schedule:
+    # UTC 01:00 Monday = Asia/Hong_Kong 09:00 Monday
+    - cron: '0 1 * * 1'
+  workflow_dispatch:
+    inputs:
+      start_date:
+        description: '起始日期 YYYY-MM-DD（留空则上一自然周）'
+        required: false
+        type: string
+      end_date:
+        description: '结束日期 YYYY-MM-DD（与起始日期一起填写）'
+        required: false
+        type: string
+  push:
+    branches: [main]
+    paths:
+      - 'weekly_report.py'
+      - 'config.json'
+      - 'requirements.txt'
+      - 'scripts/**'
+      - 'tests/**'
+      - '.github/workflows/weekly.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weekly-report-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  weekly-report:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: 安装中文字体和 PDF 渲染工具
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends fonts-wqy-microhei fonts-dejavu-core poppler-utils
+      - name: 安装 Python 依赖
+        run: python -m pip install -r requirements.txt
+      - name: 检查程序
+        run: python -m unittest discover -s tests -v
+      - name: 登录、检索并生成 PDF
+        env:
+          ARXIVDAILY_USERNAME: ${{ secrets.ARXIVDAILY_USERNAME }}
+          ARXIVDAILY_PASSWORD: ${{ secrets.ARXIVDAILY_PASSWORD }}
+          REPORT_START: ${{ inputs.start_date }}
+          REPORT_END: ${{ inputs.end_date }}
+        run: |
+          if [ -n "$REPORT_START" ] || [ -n "$REPORT_END" ]; then
+            python weekly_report.py --cloud --start "$REPORT_START" --end "$REPORT_END"
+          else
+            python weekly_report.py --cloud
+          fi
+      - name: 核对论文内容、排列顺序和原文链接
+        run: python scripts/verify_report.py reports
+      - name: 检查 PDF 能否渲染
+        run: |
+          for pdf in reports/*.pdf; do
+            pdfinfo "$pdf"
+            pdftoppm -f 1 -singlefile -r 72 -png "$pdf" "$RUNNER_TEMP/report-preview"
+          done
+      - name: 保存 PDF 与检索记录
+        id: upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: time-series-weekly-${{ github.run_id }}
+          path: |
+            reports/*.pdf
+            reports/*.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: 显示下载入口
+        env:
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+        run: |
+          printf '\n[下载本次 PDF 周报及检索记录](%s)\n' "$ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"
