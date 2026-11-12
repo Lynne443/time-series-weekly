@@ -4,10 +4,31 @@ import unittest
 from unittest.mock import patch
 from pathlib import Path
 from lxml import html
+from pypdf import PdfReader
 import weekly_report as agent
 
 
 class ReportTests(unittest.TestCase):
+    def test_next_paper_can_start_before_previous_page_is_full(self):
+        papers = []
+        for i in (1, 2):
+            papers.append({'arxiv_id': f'2611.0000{i}', 'title': f'Continuous Layout Paper {i}',
+                           'direction': '时间序列预测', 'date': '2026-11-02', 'status': '新提交',
+                           'ai_summary': '本文研究时间序列预测，提出了一种改进方法，并通过实验验证。',
+                           'abstract_zh': '时间序列预测用于分析历史数据并估计未来变化。' * 28,
+                           'url': f'https://arxiv.org/abs/2611.0000{i}'})
+        data = {'start': '2026-11-02', 'end': '2026-11-08', 'keyword': 'time series forecasting',
+                'date_basis': '按网站日期统计。', 'generated_at': '2026-11-12T09:00:00+08:00',
+                'search_url': 'https://www.arxivdaily.com/', 'papers': papers}
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / 'report.pdf'
+            agent.render(data, output)
+            reader = PdfReader(output)
+            first_page = reader.pages[0].extract_text()
+            self.assertIn('Continuous Layout Paper 1', first_page)
+            self.assertIn('Continuous Layout Paper 2', first_page)
+            self.assertGreater(len(reader.pages), 1)
+
     def test_monday_uses_last_calendar_week(self):
         self.assertEqual(agent.previous_week(date(2026, 11, 16)), (date(2026, 11, 9), date(2026, 11, 15)))
 

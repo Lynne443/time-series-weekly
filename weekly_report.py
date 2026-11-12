@@ -24,7 +24,7 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, HRFlowable, KeepTogether
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, HRFlowable
 
 ROOT = Path(__file__).resolve().parent
 BASE = 'https://www.arxivdaily.com'
@@ -230,10 +230,13 @@ def render(data, output):
         return ''.join(parts)
     navy, muted = colors.HexColor('#19384D'), colors.HexColor('#657481')
     body = ParagraphStyle('body', fontName='YaHei', fontSize=10, leading=17,
-                          wordWrap='CJK', spaceAfter=10, textColor=navy)
+                          wordWrap='CJK', spaceAfter=10, textColor=navy,
+                          allowWidows=0, allowOrphans=0)
     heading = ParagraphStyle('heading', parent=body, fontSize=13, leading=20,
                              spaceBefore=15, spaceAfter=8, keepWithNext=True)
     small = ParagraphStyle('small', parent=body, fontSize=8, leading=13, textColor=muted)
+    paper_direction = ParagraphStyle('paper_direction', parent=body, keepWithNext=True)
+    paper_meta = ParagraphStyle('paper_meta', parent=small, keepWithNext=True)
     summary_style = ParagraphStyle('ai_summary', parent=body,
                                    backColor=colors.HexColor('#EFF5F9'), borderPadding=8,
                                    spaceBefore=6, spaceAfter=15)
@@ -249,14 +252,14 @@ def render(data, output):
     for n, p in enumerate(data['papers'], 1):
         if not p.get('ai_summary', '').strip():
             raise RuntimeError(f'{p["arxiv_id"]}: 数据缺少 AI 总结，请重新抓取或补齐后排版。')
-        story.append(KeepTogether([
+        story.extend([
             Paragraph(f'{n:02d}. ' + rich(p['title']), heading),
-            Paragraph(escape(f'方向：{p["direction"]}'), body),
-            Paragraph(escape(f'{p["date"]} · {p["arxiv_id"]} · {p["status"]}'), small),
+            Paragraph(escape(f'方向：{p["direction"]}'), paper_direction),
+            Paragraph(escape(f'{p["date"]} · {p["arxiv_id"]} · {p["status"]}'), paper_meta),
             Paragraph('AI总结：' + rich(p['ai_summary']), summary_style),
-            Paragraph('中文摘要：' + rich(p['abstract_zh']), body),
-            Paragraph(f'论文链接：<link href="{escape(p["url"])}" color="#1B6D9B">{escape(p["url"])}</link>', body),
-            HRFlowable(width='100%', thickness=.5, color=colors.HexColor('#D8E4EC'))]))
+            Paragraph('中文摘要：' + rich(p['abstract_zh']) +
+                      f'<br/>论文链接：<link href="{escape(p["url"])}" color="#1B6D9B">{escape(p["url"])}</link>', body),
+            HRFlowable(width='100%', thickness=.5, color=colors.HexColor('#D8E4EC'))])
     story.extend([Spacer(1, 16), Paragraph('检索记录', heading),
                   Paragraph(f'<link href="{escape(data["search_url"])}" color="#1B6D9B">打开本周 arXivDaily 检索结果</link>', small),
                   Paragraph('生成时间：' + escape(data['generated_at'][:19].replace('T', ' ')) + '（UTC+8）', small)])
