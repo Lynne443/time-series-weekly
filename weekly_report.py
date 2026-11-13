@@ -25,6 +25,7 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, HRFlowable
+from figure_layout import FrameworkFigure
 
 ROOT = Path(__file__).resolve().parent
 BASE = 'https://www.arxivdaily.com'
@@ -237,6 +238,8 @@ def render(data, output):
     small = ParagraphStyle('small', parent=body, fontSize=8, leading=13, textColor=muted)
     paper_direction = ParagraphStyle('paper_direction', parent=body, keepWithNext=True)
     paper_meta = ParagraphStyle('paper_meta', parent=small, keepWithNext=True)
+    figure_label = ParagraphStyle('figure_label', parent=body, fontSize=10, leading=15, spaceAfter=0)
+    figure_source = ParagraphStyle('figure_source', parent=small, spaceAfter=0)
     summary_style = ParagraphStyle('ai_summary', parent=body,
                                    backColor=colors.HexColor('#EFF5F9'), borderPadding=8,
                                    spaceBefore=6, spaceAfter=15)
@@ -249,6 +252,9 @@ def render(data, output):
              HRFlowable(width='100%', thickness=1, color=colors.HexColor('#D8E4EC')), Spacer(1, 10)]
     if not data['papers']:
         story.append(Paragraph('本统计周期内未检索到匹配论文。', body))
+    if data.get('figures_enabled'):
+        counts = data.get('figure_counts', {})
+        story.append(Paragraph(f'原文框架图：已附 {counts.get("available", 0)} 篇；其余论文在文末标明未识别到或暂无法获取。', small))
     for n, p in enumerate(data['papers'], 1):
         if not p.get('ai_summary', '').strip():
             raise RuntimeError(f'{p["arxiv_id"]}: 数据缺少 AI 总结，请重新抓取或补齐后排版。')
@@ -258,8 +264,22 @@ def render(data, output):
             Paragraph(escape(f'{p["date"]} · {p["arxiv_id"]} · {p["status"]}'), paper_meta),
             Paragraph('AI总结：' + rich(p['ai_summary']), summary_style),
             Paragraph('中文摘要：' + rich(p['abstract_zh']) +
-                      f'<br/>论文链接：<link href="{escape(p["url"])}" color="#1B6D9B">{escape(p["url"])}</link>', body),
-            HRFlowable(width='100%', thickness=.5, color=colors.HexColor('#D8E4EC'))])
+                      f'<br/>论文链接：<link href="{escape(p["url"])}" color="#1B6D9B">{escape(p["url"])}</link>', body)])
+        if data.get('figures_enabled'):
+            figure = p.get('framework_figure', {})
+            if figure.get('status') == 'available':
+                path = (output.parent / figure['path']).resolve()
+                if not path.is_relative_to(output.parent.resolve()) or not path.is_file():
+                    raise RuntimeError(f'{p["arxiv_id"]}: 框架图文件缺失或路径无效。')
+                source_url = escape(figure['source_url'])
+                story.append(FrameworkFigure(path,
+                    '模型/方法框架图 · ' + escape(figure['number']),
+                    f'来源：论文原图，按原文图注自动识别。<link href="{source_url}" color="#1B6D9B">打开原图所在位置</link>',
+                    figure_label, figure_source))
+                story.append(Spacer(1, 12))
+            else:
+                story.append(Paragraph('模型框架图：' + escape(figure.get('reason', '未在原文识别到明确框架图。')), small))
+        story.append(HRFlowable(width='100%', thickness=.5, color=colors.HexColor('#D8E4EC')))
     story.extend([Spacer(1, 16), Paragraph('检索记录', heading),
                   Paragraph(f'<link href="{escape(data["search_url"])}" color="#1B6D9B">打开本周 arXivDaily 检索结果</link>', small),
                   Paragraph('生成时间：' + escape(data['generated_at'][:19].replace('T', ' ')) + '（UTC+8）', small)])
@@ -282,6 +302,7 @@ def main():
     parser.add_argument('--start', type=date.fromisoformat)
     parser.add_argument('--end', type=date.fromisoformat)
     parser.add_argument('--render-json', type=Path)
+    parser.add_argument('--add-figures', action='store_true', help='Add original framework figures to an existing report JSON')
     args = parser.parse_args()
     (ROOT / 'logs').mkdir(exist_ok=True)
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s',
@@ -312,6 +333,9 @@ def main():
         data = collect(client, config['keyword'], start, end)
     dest = ROOT / 'reports'
     dest.mkdir(exist_ok=True)
+    if args.add_figures or (not args.render_json and config.get('include_framework_figures', True)):
+        from paper_figures import enrich_figures
+        data = enrich_figures(data, dest, ROOT / 'cache' / 'framework_figures')
     stem = f'time_series_forecasting_{data["start"]}_{data["end"]}'
     (dest / (stem + '.json')).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
     output = dest / (stem + '.pdf')

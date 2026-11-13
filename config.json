@@ -1,3 +1,4 @@
 {
-  "keyword": "time series forecasting"
+  "keyword": "time series forecasting",
+  "include_framework_figures": true
 }

@@ -18,6 +18,8 @@ on:
     branches: [main]
     paths:
       - 'weekly_report.py'
+      - 'paper_figures.py'
+      - 'figure_layout.py'
       - 'config.json'
       - 'requirements.txt'
       - 'scripts/**'
@@ -34,7 +36,7 @@ concurrency:
 jobs:
   weekly-report:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     env:
       PYTHONUTF8: '1'
     steps:
@@ -79,8 +81,7 @@ jobs:
         with:
           name: time-series-weekly-${{ github.run_id }}
           path: |
-            reports/*.pdf
-            reports/*.json
+            reports/**
           if-no-files-found: error
           retention-days: 30
       - name: 显示下载入口

@@ -25,6 +25,7 @@ def verify(directory):
         assert len(ids) == len(set(ids)), 'Duplicate arXiv IDs'
         links = {str(a.get_object().get('/A', {}).get('/URI', '')) for page in reader.pages for a in page.get('/Annots', [])}
         previous_end = 0
+        figure_count = 0
         for paper in data['papers']:
             assert data['start'] <= paper['date'] <= data['end'], paper['arxiv_id']
             title, summary, abstract = [compact(paper[k]) for k in ('title', 'ai_summary', 'abstract_zh')]
@@ -34,7 +35,21 @@ def verify(directory):
             abstract_start = text.index(abstract, summary_start + len(summary))
             previous_end = abstract_start + len(abstract)
             assert paper['url'] in links, paper['arxiv_id'] + ' missing link'
+            if data.get('figures_enabled'):
+                figure = paper.get('framework_figure', {})
+                assert figure.get('status') in ('available', 'not_found', 'unavailable'), paper['arxiv_id'] + ' missing figure status'
+                if figure['status'] == 'available':
+                    path = (directory / figure['path']).resolve()
+                    assert path.is_relative_to(directory.resolve()) and path.is_file(), paper['arxiv_id'] + ' missing image file'
+                    assert figure['source_url'] in links, paper['arxiv_id'] + ' missing figure attribution'
+                    figure_count += 1
+        if data.get('figures_enabled'):
+            image_count = sum(len(page.images) for page in reader.pages)
+            assert image_count >= figure_count, 'Some framework figures are missing from the PDF'
+            assert figure_count == data['figure_counts'].get('available', 0), 'Figure count mismatch'
         result = f'{data["start"]} 至 {data["end"]}：{len(ids)} 篇，{len(reader.pages)} 页；内容和链接检查通过。'
+        if data.get('figures_enabled'):
+            result += f' 已附原文框架图 {figure_count} 篇。'
         print(result)
         if os.environ.get('GITHUB_STEP_SUMMARY'):
             with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as out:
