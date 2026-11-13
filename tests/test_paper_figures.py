@@ -3,8 +3,7 @@ import tempfile
 import unittest
 from io import BytesIO
 from PIL import Image
-import pymupdf as fitz
-from paper_figures import ArxivFetcher, caption_score, html_candidates, pdf_candidates, figure_clip, save_image
+from paper_figures import ArxivFetcher, caption_score, catalog_candidates, website_dynamic_groups, extract_framework, save_image
 
 
 class FigureTests(unittest.TestCase):
@@ -22,41 +21,31 @@ class FigureTests(unittest.TestCase):
     def test_generic_overview_is_not_automatically_a_framework(self):
         self.assertLess(caption_score('Figure 1: Overview of dataset statistics.'), 10)
 
-    def test_select_original_framework_instead_of_first_image(self):
-        raw = b'''<html><figure id="F1"><img src="motivation.png"/><figcaption>Figure 1: Motivation of our framework.</figcaption></figure>
-        <figure id="F2"><img class="ltx_graphics" src="2611.12345v1/architecture.png"/><figcaption>Figure 2: Overall architecture of the proposed model.</figcaption></figure>
-        <figure id="T1"><figcaption>Table 1: Architecture comparison.</figcaption></figure></html>'''
-        candidates = html_candidates(raw, 'https://arxiv.org/html/2611.12345v1')
+    def test_website_catalog_selects_framework_and_retains_exact_url(self):
+        paper = {'title': 'Example', 'figure_catalog': {'groups': [
+            {'label': 'Figure 1', 'caption': 'Motivation of the framework.', 'images': [{'url': 'https://arxiv.org/motivation.png'}]},
+            {'label': 'Figure 2', 'caption': 'Overall architecture of the model.', 'images': [{'url': 'https://arxiv.org/framework.png'}]},
+            {'label': 'Figure 3', 'caption': 'Forecasting results.', 'images': [{'url': 'https://arxiv.org/results.png'}]}]}}
+        candidates = catalog_candidates(paper)
         self.assertEqual(len(candidates), 1)
-        self.assertEqual(candidates[0]['number'], 'Figure 2')
-        self.assertEqual(candidates[0]['images'], ['https://arxiv.org/html/2611.12345v1/architecture.png'])
+        self.assertEqual(candidates[0]['images'][0]['url'], 'https://arxiv.org/framework.png')
 
-    def test_vector_framework_crop_preserves_diagram_and_excludes_caption(self):
-        with fitz.open() as document:
-            page = document.new_page(width=600, height=800)
-            page.draw_rect(fitz.Rect(80, 120, 250, 230), color=(0, 0, 1))
-            page.draw_rect(fitz.Rect(340, 120, 510, 230), color=(0, 0, 1))
-            page.draw_line(fitz.Point(250, 175), fitz.Point(340, 175))
-            page.insert_text((90, 150), 'Input block')
-            page.insert_text((350, 150), 'Forecast block')
-            page.insert_text((65, 255), 'Figure 1: Overall architecture of the proposed forecasting framework.')
-            candidates = pdf_candidates(document)
-            self.assertEqual(len(candidates), 1)
-            clip = figure_clip(page, candidates[0]['caption_rect'])
-            self.assertIsNotNone(clip)
-            self.assertLessEqual(clip.x0, 80)
-            self.assertGreaterEqual(clip.x1, 510)
-            self.assertLess(clip.y1, 245)
+    def test_dynamic_gallery_keeps_group_and_subfigure_order(self):
+        raw = b'<figure id="F2"><img class="ltx_graphics" src="a.png"/><img class="ltx_graphics" src="b.png"/><figcaption>Figure 2: Overall architecture.</figcaption></figure>'
+        groups = website_dynamic_groups(raw, 'https://arxiv.org/html/2611.12345v1')
+        self.assertEqual(groups[0]['label'], 'Figure 2')
+        self.assertEqual(len(groups[0]['images']), 2)
+        self.assertEqual(groups[0]['images'][0]['url'], 'https://arxiv.org/html/a.png')
+        self.assertEqual(groups[0]['original'], 'https://arxiv.org/html/2611.12345v1#F2')
 
-    def test_text_only_side_labels_are_preserved(self):
-        with fitz.open() as document:
-            page = document.new_page(width=600, height=800)
-            page.draw_rect(fitz.Rect(100, 120, 420, 230), color=(0, 0, 1))
-            page.insert_text((430, 190), '(a) frozen')
-            page.insert_text((65, 255), 'Figure 1: Overall architecture of the proposed forecasting framework.')
-            caption = pdf_candidates(document)[0]
-            clip = figure_clip(page, caption['caption_rect'])
-            self.assertGreater(clip.x1, 470)
+    def test_missing_website_image_does_not_fetch_or_crop_pdf(self):
+        class NoRequests:
+            def get(self, url):
+                raise AssertionError('Must not fetch independent sources: ' + url)
+        paper = {'arxiv_id': '2611.12345', 'title': 'Example', 'figure_catalog': {'groups': [], 'complete': True}}
+        with tempfile.TemporaryDirectory() as temp:
+            result = extract_framework(paper, NoRequests(), temp)
+        self.assertEqual(result['status'], 'not_found')
 
     def test_unrelated_image_host_is_rejected(self):
         with tempfile.TemporaryDirectory() as temp:

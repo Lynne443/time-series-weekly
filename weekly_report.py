@@ -59,6 +59,17 @@ def ai_summary_of(detail):
     return ' '.join(text_of(p) for p in paragraphs).strip()
 
 
+def figure_catalog_of(detail):
+    scripts = detail.xpath('//script[@id="paper-figure-catalog"]/text()')
+    if not scripts:
+        sources = detail.xpath('//*[@data-paper-figures-source]/@data-paper-figures-source')
+        return {'groups': [], 'complete': False, 'source_url': sources[0] if sources else ''}
+    catalog = json.loads(scripts[0])
+    if not isinstance(catalog, dict) or not isinstance(catalog.get('groups', []), list):
+        raise RuntimeError('arXivDaily 图片目录结构已变化。')
+    return catalog
+
+
 class Client:
     def __init__(self, persist_session=None):
         self.jar = http.cookiejar.CookieJar()
@@ -199,6 +210,7 @@ def collect(client, keyword, start, end):
             raise RuntimeError(f'{paper["arxiv_id"]}: 缺少网站 AI 总结，未生成周报。')
         paper['direction'] = direction(paper['title'], paper['abstract_zh'])
         paper['source'] = BASE + '/papers/' + paper['arxiv_id']
+        paper['figure_catalog'] = figure_catalog_of(detail)
     client.save()
     return {'keyword': keyword, 'start': start.isoformat(), 'end': end.isoformat(),
             'generated_at': datetime.now(TZ).isoformat(), 'search_url': first_url,
@@ -254,7 +266,7 @@ def render(data, output):
         story.append(Paragraph('本统计周期内未检索到匹配论文。', body))
     if data.get('figures_enabled'):
         counts = data.get('figure_counts', {})
-        story.append(Paragraph(f'原文框架图：已附 {counts.get("available", 0)} 篇；其余论文在文末标明未识别到或暂无法获取。', small))
+        story.append(Paragraph(f'arXivDaily 框架图：已附 {counts.get("available", 0)} 篇；其余论文在文末标明缺失或暂无法获取。', small))
     for n, p in enumerate(data['papers'], 1):
         if not p.get('ai_summary', '').strip():
             raise RuntimeError(f'{p["arxiv_id"]}: 数据缺少 AI 总结，请重新抓取或补齐后排版。')
@@ -268,14 +280,17 @@ def render(data, output):
         if data.get('figures_enabled'):
             figure = p.get('framework_figure', {})
             if figure.get('status') == 'available':
-                path = (output.parent / figure['path']).resolve()
-                if not path.is_relative_to(output.parent.resolve()) or not path.is_file():
-                    raise RuntimeError(f'{p["arxiv_id"]}: 框架图文件缺失或路径无效。')
                 source_url = escape(figure['source_url'])
-                story.append(FrameworkFigure(path,
-                    '模型/方法框架图 · ' + escape(figure['number']),
-                    f'来源：论文原图，按原文图注自动识别。<link href="{source_url}" color="#1B6D9B">打开原图所在位置</link>',
-                    figure_label, figure_source))
+                paths = figure.get('paths', [figure['path']])
+                for index, image_path in enumerate(paths, 1):
+                    path = (output.parent / image_path).resolve()
+                    if not path.is_relative_to(output.parent.resolve()) or not path.is_file():
+                        raise RuntimeError(f'{p["arxiv_id"]}: 框架图文件缺失或路径无效。')
+                    suffix = f'（{index}/{len(paths)}）' if len(paths) > 1 else ''
+                    story.append(FrameworkFigure(path,
+                        '模型框架图 · ' + escape(figure['number']) + suffix,
+                        f'来源：arXivDaily 论文图片。<link href="{source_url}" color="#1B6D9B">打开网站配图</link>',
+                        figure_label, figure_source))
                 story.append(Spacer(1, 12))
             else:
                 story.append(Paragraph('模型框架图：' + escape(figure.get('reason', '未在原文识别到明确框架图。')), small))

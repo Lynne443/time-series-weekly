@@ -55,6 +55,13 @@ class ReportTests(unittest.TestCase):
         page = html.fromstring('<section id="paper-abstract-cn"><p>这是摘要，不是总结。</p></section>')
         self.assertEqual(agent.ai_summary_of(page), '')
 
+    def test_website_figure_catalog_and_dynamic_source_are_preserved(self):
+        page = html.fromstring('<script id="paper-figure-catalog" type="application/json">{"groups": [], "complete": true, "source_url": "https://arxiv.org/html/2611.12345v1"}</script>')
+        self.assertTrue(agent.figure_catalog_of(page)['complete'])
+        dynamic = html.fromstring('<span data-paper-figures-source="https://arxiv.org/html/2611.12345"></span>')
+        self.assertEqual(agent.figure_catalog_of(dynamic)['source_url'], 'https://arxiv.org/html/2611.12345')
+        self.assertEqual(agent.figure_catalog_of(html.fromstring('<p>No pictures.</p>'))['groups'], [])
+
     def test_login_redirect_is_not_an_empty_week(self):
         client = agent.Client(persist_session=False)
         with patch.object(client, 'get', return_value=html.fromstring('<html><form>请登录</form></html>')):

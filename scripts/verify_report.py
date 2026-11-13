@@ -26,6 +26,7 @@ def verify(directory):
         links = {str(a.get_object().get('/A', {}).get('/URI', '')) for page in reader.pages for a in page.get('/Annots', [])}
         previous_end = 0
         figure_count = 0
+        expected_images = 0
         for paper in data['papers']:
             assert data['start'] <= paper['date'] <= data['end'], paper['arxiv_id']
             title, summary, abstract = [compact(paper[k]) for k in ('title', 'ai_summary', 'abstract_zh')]
@@ -39,13 +40,17 @@ def verify(directory):
                 figure = paper.get('framework_figure', {})
                 assert figure.get('status') in ('available', 'not_found', 'unavailable'), paper['arxiv_id'] + ' missing figure status'
                 if figure['status'] == 'available':
-                    path = (directory / figure['path']).resolve()
-                    assert path.is_relative_to(directory.resolve()) and path.is_file(), paper['arxiv_id'] + ' missing image file'
+                    paths = figure.get('paths', [figure['path']])
+                    for image_path in paths:
+                        path = (directory / image_path).resolve()
+                        assert path.is_relative_to(directory.resolve()) and path.is_file(), paper['arxiv_id'] + ' missing image file'
+                    expected_images += len(paths)
+                    assert figure.get('method') == 'arxivdaily_catalog', 'Image must come from the website gallery'
                     assert figure['source_url'] in links, paper['arxiv_id'] + ' missing figure attribution'
                     figure_count += 1
         if data.get('figures_enabled'):
             image_count = sum(len(page.images) for page in reader.pages)
-            assert image_count >= figure_count, 'Some framework figures are missing from the PDF'
+            assert image_count >= expected_images, 'Some framework figures are missing from the PDF'
             assert figure_count == data['figure_counts'].get('available', 0), 'Figure count mismatch'
         result = f'{data["start"]} 至 {data["end"]}：{len(ids)} 篇，{len(reader.pages)} 页；内容和链接检查通过。'
         if data.get('figures_enabled'):
