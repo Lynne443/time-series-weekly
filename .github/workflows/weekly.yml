@@ -27,7 +27,7 @@ on:
       - '.github/workflows/weekly.yml'
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: weekly-report-${{ github.ref }}
@@ -84,8 +84,27 @@ jobs:
             reports/**
           if-no-files-found: error
           retention-days: 30
-      - name: 显示下载入口
+      - name: 发布 PDF 并显示直接下载入口
         env:
-          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          printf '\n[下载本次 PDF 周报及检索记录](%s)\n' "$ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          shopt -s nullglob
+          pdfs=(reports/*.pdf)
+          if [ "${#pdfs[@]}" -ne 1 ]; then
+            echo "Expected exactly one verified PDF report." >&2
+            exit 1
+          fi
+          pdf="${pdfs[0]}"
+          filename="$(basename "$pdf")"
+          period="${filename#time_series_forecasting_}"
+          period="${period%.pdf}"
+          tag="weekly-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$tag" "$pdf" \
+            --target "$GITHUB_SHA" \
+            --title "时间序列预测周报 ${period}" \
+            --notes "本期 PDF 周报。检索记录和原图保存在对应 Actions 运行的 Artifacts 中。" \
+            --latest=false
+          pdf_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${tag}/${filename}"
+          printf '\n[直接下载本次 PDF 周报](%s)\n' "$pdf_url" >> "$GITHUB_STEP_SUMMARY"
