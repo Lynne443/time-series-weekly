@@ -32,7 +32,7 @@ python weekly_report.py --render-json reports/time_series_forecasting_2026-11-02
 
 凭据仅通过环境变量提供，云端会话只保存在进程内存中，不写入仓库或周报。不要上传本机 `.session.dpapi` 文件。
 
-添加后进入 **Actions → 时间序列预测论文周报 → Run workflow**，两个日期留空即可试运行上一周。日期也可成对填写 `YYYY-MM-DD`，补生成历史周期。任务变绿后，在运行页面下方 **Artifacts** 下载 ZIP，解压得到 PDF 和 JSON 检索记录。
+添加后进入 **Actions → 时间序列预测论文周报 → Run workflow**，两个日期留空即可试运行上一周。日期也可成对填写 `YYYY-MM-DD`，补生成历史周期。任务变绿后，点击运行摘要中的 **直接下载本次 PDF 周报** 即可得到 PDF，无需解压。JSON 检索记录和原图仍可在 **Artifacts** 下载 ZIP 备查。
 
 ## 定时与下载
 
@@ -40,7 +40,8 @@ python weekly_report.py --render-json reports/time_series_forecasting_2026-11-02
 - GitHub 定时触发可能延迟，不保证准点到分钟；可使用 Run workflow 手动补跑。
 - 工作流必须在默认分支 `main` 上。
 - 公共仓库连续 60 天无活动时，GitHub 可能自动停用定时工作流，需要手动重新启用。
-- PDF 和 JSON 以 Actions Artifact 保存 30 天，及时下载归档。
+- PDF 作为 GitHub Release 的独立附件保存，摘要链接直接下载 PDF；每次运行使用独立版本，重跑不会覆盖旧文件。公开仓库中的 PDF 附件可公开下载。
+- JSON 和原图连同 PDF 仍以 Actions Artifact 保存 30 天，可按需下载归档。
 - 调整程序或工作流并推送到 main 也会触发一次生成；修改 README 不触发。
 - 检索失败、登录失败、缺少摘要或 AI 总结、PDF 内容核对失败时，工作流会失败，不发布不完整 PDF。
 - 云端首次完整运行成功后，可停用原来的本地 Codex 定时任务，避免重复运行。
