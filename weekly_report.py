@@ -266,7 +266,7 @@ def render(data, output):
         story.append(Paragraph('本统计周期内未检索到匹配论文。', body))
     if data.get('figures_enabled'):
         counts = data.get('figure_counts', {})
-        story.append(Paragraph(f'arXivDaily 框架图：已附 {counts.get("available", 0)} 篇；其余论文在文末标明缺失或暂无法获取。', small))
+        story.append(Paragraph(f'框架图：已附 {counts.get("available", 0)} 篇；其余论文在文末标明缺失或暂无法获取。', small))
     for n, p in enumerate(data['papers'], 1):
         if not p.get('ai_summary', '').strip():
             raise RuntimeError(f'{p["arxiv_id"]}: 数据缺少 AI 总结，请重新抓取或补齐后排版。')
@@ -281,6 +281,12 @@ def render(data, output):
             figure = p.get('framework_figure', {})
             if figure.get('status') == 'available':
                 source_url = escape(figure['source_url'])
+                if figure.get('method') in ('paper_pdf_manual', 'paper_pdf_crop'):
+                    source_text = f'来源：论文原文 PDF 第 {figure["page"]} 页。'
+                    source_label = '打开原文图所在页'
+                else:
+                    source_text = '来源：arXivDaily 论文图片。'
+                    source_label = '打开网站配图'
                 paths = figure.get('paths', [figure['path']])
                 for index, image_path in enumerate(paths, 1):
                     path = (output.parent / image_path).resolve()
@@ -289,7 +295,7 @@ def render(data, output):
                     suffix = f'（{index}/{len(paths)}）' if len(paths) > 1 else ''
                     story.append(FrameworkFigure(path,
                         '模型框架图 · ' + escape(figure['number']) + suffix,
-                        f'来源：arXivDaily 论文图片。<link href="{source_url}" color="#1B6D9B">打开网站配图</link>',
+                        f'{source_text}<link href="{source_url}" color="#1B6D9B">{source_label}</link>',
                         figure_label, figure_source))
                 story.append(Spacer(1, 12))
             else:
