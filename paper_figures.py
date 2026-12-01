@@ -1,4 +1,4 @@
-"""Use existing arXivDaily figure catalogs; never scrape or crop paper PDFs."""
+"""Prefer arXivDaily figure catalogs and fall back to the original PDF."""
 from __future__ import annotations
 from datetime import datetime, timezone
 import hashlib
@@ -16,7 +16,7 @@ from lxml import html
 from PIL import Image, ImageChops
 
 
-EXTRACTOR_VERSION = 8
+EXTRACTOR_VERSION = 9
 
 
 def caption_score(caption, model_name=''):
@@ -191,6 +191,8 @@ def extract_framework(paper, fetcher, output_dir):
 
 
 def enrich_figures(data, output_dir, cache_dir):
+    from pdf_framework import extract_pdf_framework
+
     output_dir, cache_dir = Path(output_dir), Path(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
     fetcher = ArxivFetcher(cache_dir / 'requests')
@@ -208,12 +210,14 @@ def enrich_figures(data, output_dir, cache_dir):
                 result = cached
         if result is None:
             result = extract_framework(paper, fetcher, output_dir)
+            if result['status'] != 'available':
+                result = extract_pdf_framework(paper, fetcher, output_dir)
             result.update(extractor_version=EXTRACTOR_VERSION, catalog_signature=signature)
             record.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
         paper['framework_figure'] = result
         counts[result['status']] = counts.get(result['status'], 0) + 1
-        logging.info('网站框架图结果 %s: %s', aid, result['status'])
-    data.update(figures_enabled=True, figure_counts=counts, figure_source='arxivdaily_catalog',
+        logging.info('框架图结果 %s: %s (%s)', aid, result['status'], result.get('method', '-'))
+    data.update(figures_enabled=True, figure_counts=counts, figure_source='arxivdaily_then_pdf',
                 figures_generated_at=datetime.now(timezone.utc).isoformat())
-    logging.info('网站框架图统计：%s', counts)
+    logging.info('框架图统计：%s', counts)
     return data
