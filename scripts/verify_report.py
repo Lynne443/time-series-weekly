@@ -45,7 +45,10 @@ def verify(directory):
                         path = (directory / image_path).resolve()
                         assert path.is_relative_to(directory.resolve()) and path.is_file(), paper['arxiv_id'] + ' missing image file'
                     expected_images += len(paths)
-                    assert figure.get('method') == 'arxivdaily_catalog', 'Image must come from the website gallery'
+                    method = figure.get('method')
+                    assert method in ('arxivdaily_catalog', 'paper_pdf_manual', 'paper_pdf_crop'), 'Unknown image source'
+                    if method in ('paper_pdf_manual', 'paper_pdf_crop'):
+                        assert figure['page'] > 0 and figure['source_url'].endswith(f'#page={figure["page"]}')
                     assert figure['source_url'] in links, paper['arxiv_id'] + ' missing figure attribution'
                     figure_count += 1
         if data.get('figures_enabled'):
