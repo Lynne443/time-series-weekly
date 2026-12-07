@@ -152,9 +152,48 @@ def direction(title, abstract):
     return ' / '.join(hits[:2]) or '通用时间序列预测'
 
 
-def collect(client, keyword, start, end):
+SERIES_CONTEXT = re.compile(
+    r'\b(?:time[\s-]+series|spatio[\s-]?temporal|(?:uni|multi)variate series|'
+    r'energy demand|electricity (?:demand|load|price)|power (?:load|generation|output)|'
+    r'traffic (?:flow|speed|volume|forecast\w*)|pedestrian flow|(?:stock|commodity) prices?|'
+    r'sales|streamflow|precipitation|weather|temperature|wind (?:speed|power)|'
+    r'solar (?:power|irradiance)|future (?:observations|values))\b|'
+    r'时间序列|时[序空]|(?:电力|用电|能源)负荷|交通流|股价|销量|径流|降水|气温|风[速电]|光伏', re.I)
+FORECAST_TASK = re.compile(
+    r'\b(?:forecast\w*|predict\w* (?:the )?future|future (?:\w+ ){0,2}predict\w*|'
+    r'(?:multi[\s-]?step|multi[\s-]?horizon|long[\s-]?horizon) predict\w*|'
+    r'time[\s-]+series predict\w*)\b|预报|预测', re.I)
+OTHER_FORECAST = re.compile(
+    r'\b(?:events?|video|(?:video |future |next )?frames?|actions?)'
+    r'[\s-]+(?:anticipat|forecast|predict|generat)\w*\b|'
+    r'\b(?:anticipat|forecast|predict|generat)\w* (?:the )?(?:next |future )?'
+    r'(?:events?|video(?: frames)?|frames?|actions?)\b|'
+    r'\btemporal knowledge graph\b|(?:事件|视频|视频帧|下一帧|动作)(?:预报|预测|生成)|时序知识图谱', re.I)
+NON_FORECAST_TITLE = re.compile(
+    r'\b(?:classifi\w*|anomaly detection|imputation)\b|分类|异常检测|缺失值填补', re.I)
+
+
+def is_relevant(title, *abstracts):
+    def has_forecasting_scope(clause):
+        return (SERIES_CONTEXT.search(clause) and FORECAST_TASK.search(clause)
+                and not OTHER_FORECAST.search(clause))
+
+    if has_forecasting_scope(title):
+        return True
+    if OTHER_FORECAST.search(title) or NON_FORECAST_TITLE.search(title):
+        return False
+    if FORECAST_TASK.search(title) and any(SERIES_CONTEXT.search(abstract) and not OTHER_FORECAST.search(abstract)
+                                           for abstract in abstracts):
+        return True
+    return any(has_forecasting_scope(clause) for abstract in abstracts
+               for clause in re.split(r'[。；！？;!?]|\.(?=\s+[A-Z])', abstract))
+
+
+def search_papers(client, keyword, category, start, end):
     params = {'q': keyword, 'search_in': 'all', 'sort': 'time',
               'date_from': start.isoformat(), 'date_to': end.isoformat()}
+    if category:
+        params['category'] = f'subcat:{category}'
     first_url = BASE + '/?' + urlencode(params)
     url = first_url
     seen_pages, papers = set(), {}
@@ -163,7 +202,7 @@ def collect(client, keyword, start, end):
         if url in seen_pages:
             raise RuntimeError('检测到循环分页，停止以避免生成不完整周报。')
         seen_pages.add(url)
-        logging.info('检索第 %s 页', len(seen_pages))
+        logging.info('检索 %s / %s，第 %s 页', keyword, category or '全部分类', len(seen_pages))
         page = client.get(url)
         if len(seen_pages) == 1:
             count = page.xpath('//*[contains(@class,"directory-count-value")]//strong/text()')
@@ -173,7 +212,7 @@ def collect(client, keyword, start, end):
         if not cards:
             # A login/error/redesigned page must never masquerade as an empty week.
             content = text_of(page)
-            if not any(t in content for t in ['暂无论文', '没有找到', '暂无匹配', '未找到', '共 0 篇']):
+            if expected_count != 0 and not any(t in content for t in ['暂无论文', '没有找到', '暂无匹配', '未找到', '共 0 篇']):
                 raise RuntimeError('未识别到论文列表或明确的空结果提示，请检查网站页面。')
         for card in cards:
             scripts = card.xpath('.//script[@data-paper-share-json]/text()')
@@ -189,33 +228,58 @@ def collect(client, keyword, start, end):
             titles = card.xpath('.//h2//a')
             if not titles:
                 raise RuntimeError(f'{arxiv_id}: 缺少题目。')
+            categories = meta.get('categories', [])
+            if category and category not in categories:
+                raise RuntimeError(f'{arxiv_id}: 网站返回了 {category} 分类外的论文。')
             papers[arxiv_id] = {'arxiv_id': arxiv_id, 'title': text_of(titles[0]),
                                   'date': stamp, 'status': meta.get('submission_label', ''),
-                                  'url': meta['arxiv_url'], 'categories': meta.get('categories', [])}
+                                  'url': meta['arxiv_url'], 'categories': categories}
         nexts = page.xpath('//nav[contains(@class,"pagination")]//a[contains(normalize-space(.),"下一页")]/@href')
         url = urljoin(BASE, nexts[0]) if nexts else None
     if expected_count is not None and len(papers) != expected_count:
         raise RuntimeError(f'分页完整性检查失败：网站显示 {expected_count} 篇，实际收集 {len(papers)} 篇。')
+    return first_url, papers
+
+
+def collect(client, keywords, start, end, categories=()):
+    keywords = [keywords] if isinstance(keywords, str) else keywords
+    if not keywords:
+        raise ValueError('请设置至少一个检索词。')
+    papers, searches = {}, []
+    for keyword in keywords:
+        for category in categories or (None,):
+            url, matches = search_papers(client, keyword, category, start, end)
+            searches.append({'keyword': keyword, 'category': category, 'url': url, 'count': len(matches)})
+            papers.update(matches)
+
+    selected, excluded = [], []
     for i, paper in enumerate(papers.values(), 1):
-        logging.info('读取中文摘要 %s/%s: %s', i, len(papers), paper['arxiv_id'])
+        logging.info('读取标题与摘要 %s/%s: %s', i, len(papers), paper['arxiv_id'])
         detail = client.get(BASE + '/papers/' + paper['arxiv_id'])
         cn = detail.xpath('//*[@id="paper-abstract-cn"]//*[contains(@class,"paper-reader-abstract")]')
         en = detail.xpath('//*[@id="paper-abstract-en"]//*[contains(@class,"paper-reader-abstract")]')
-        if not cn or len(text_of(cn[0])) < 30:
-            raise RuntimeError(f'{paper["arxiv_id"]}: 缺少完整中文摘要，未生成周报。')
-        paper['abstract_zh'] = text_of(cn[0])
+        paper['abstract_zh'] = text_of(cn[0]) if cn else ''
         paper['abstract_en'] = text_of(en[0]) if en else ''
+        if len(paper['abstract_zh']) < 30:
+            raise RuntimeError(f'{paper["arxiv_id"]}: 缺少完整中文摘要，未生成周报。')
+        if categories and not is_relevant(paper['title'], paper['abstract_en'], paper['abstract_zh']):
+            excluded.append({key: paper[key] for key in ('arxiv_id', 'title', 'url')})
+            continue
         paper['ai_summary'] = ai_summary_of(detail)
         if not paper['ai_summary']:
             raise RuntimeError(f'{paper["arxiv_id"]}: 缺少网站 AI 总结，未生成周报。')
         paper['direction'] = direction(paper['title'], paper['abstract_zh'])
         paper['source'] = BASE + '/papers/' + paper['arxiv_id']
         paper['figure_catalog'] = figure_catalog_of(detail)
+        selected.append(paper)
     client.save()
-    return {'keyword': keyword, 'start': start.isoformat(), 'end': end.isoformat(),
-            'generated_at': datetime.now(TZ).isoformat(), 'search_url': first_url,
+    logging.info('检索去重后 %s 篇，标题与摘要筛选后收录 %s 篇', len(papers), len(selected))
+    return {'keyword': '、'.join(keywords), 'categories': list(categories),
+            'start': start.isoformat(), 'end': end.isoformat(),
+            'generated_at': datetime.now(TZ).isoformat(), 'search_url': searches[0]['url'],
+            'searches': searches, 'excluded_papers': excluded,
             'date_basis': 'arXivDaily 页面日期（含新提交和版本更新）；同一 arXiv ID 在本周只收录一次。',
-            'papers': sorted(papers.values(), key=lambda p: (p['date'], p['arxiv_id']), reverse=True)}
+            'papers': sorted(selected, key=lambda p: (p['date'], p['arxiv_id']), reverse=True)}
 
 
 def render(data, output):
@@ -256,9 +320,12 @@ def render(data, output):
                                    backColor=colors.HexColor('#EFF5F9'), borderPadding=8,
                                    spaceBefore=6, spaceAfter=15)
     title = ParagraphStyle('title', parent=body, fontSize=24, leading=34, spaceAfter=14)
+    scope = '检索词：' + escape(data['keyword']) + '　来源：arXivDaily'
+    if data.get('categories'):
+        scope += '　分类：' + escape('、'.join(data['categories']))
     story = [Paragraph('时间序列预测论文周报', title),
              Paragraph(f'{data["start"]} 至 {data["end"]} · 共 {len(data["papers"])} 篇', heading),
-             Paragraph('检索词：' + escape(data['keyword']) + '　来源：arXivDaily', body),
+             Paragraph(scope, body),
              Paragraph('统计口径：' + escape(data['date_basis']), small),
              Paragraph('AI总结与完整中文摘要均来自 arXivDaily；方向根据题目与摘要自动归类。', small),
              HRFlowable(width='100%', thickness=1, color=colors.HexColor('#D8E4EC')), Spacer(1, 10)]
@@ -301,9 +368,15 @@ def render(data, output):
             else:
                 story.append(Paragraph('模型框架图：' + escape(figure.get('reason', '未在原文识别到明确框架图。')), small))
         story.append(HRFlowable(width='100%', thickness=.5, color=colors.HexColor('#D8E4EC')))
-    story.extend([Spacer(1, 16), Paragraph('检索记录', heading),
-                  Paragraph(f'<link href="{escape(data["search_url"])}" color="#1B6D9B">打开本周 arXivDaily 检索结果</link>', small),
-                  Paragraph('生成时间：' + escape(data['generated_at'][:19].replace('T', ' ')) + '（UTC+8）', small)])
+    story.extend([Spacer(1, 16), Paragraph('检索记录', heading)])
+    if data.get('categories'):
+        for category in data['categories']:
+            links = [f'<link href="{escape(search["url"])}" color="#1B6D9B">{escape(search["keyword"])}</link>'
+                     for search in data['searches'] if search['category'] == category]
+            story.append(Paragraph(escape(category) + '　' + '　'.join(links), small))
+    else:
+        story.append(Paragraph(f'<link href="{escape(data["search_url"])}" color="#1B6D9B">打开本周 arXivDaily 检索结果</link>', small))
+    story.append(Paragraph('生成时间：' + escape(data['generated_at'][:19].replace('T', ' ')) + '（UTC+8）', small))
     def footer(c, doc):
         c.setFont('YaHei', 8)
         c.setFillColor(muted)
@@ -351,7 +424,8 @@ def main():
         start, end = (args.start, args.end) if args.start else previous_week()
         if start > end:
             parser.error('start must be before end')
-        data = collect(client, config['keyword'], start, end)
+        data = collect(client, config.get('keywords') or config['keyword'], start, end,
+                       categories=config.get('categories', ()))
     dest = ROOT / 'reports'
     dest.mkdir(exist_ok=True)
     if args.add_figures or (not args.render_json and config.get('include_framework_figures', True)):

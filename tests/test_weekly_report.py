@@ -1,14 +1,67 @@
 from datetime import date
+import json
 import tempfile
 import unittest
 from unittest.mock import patch
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 from lxml import html
 from pypdf import PdfReader
 import weekly_report as agent
 
 
 class ReportTests(unittest.TestCase):
+    def test_forecast_screen_uses_title_and_bilingual_abstract(self):
+        cases = [
+            ('Time-Series Forecasting With Transformers', '', '', True),
+            ('Learning From Industrial Sensors', 'We predict future values from historical measurements.', '', True),
+            ('HydroNet', '', '本文提出了一种多步径流预测方法。', True),
+            ('Traffic Forecasting Under Distribution Shift', '', '', True),
+            ('Event Forecasting from Social Media', 'We use time series to forecast events.', '', False),
+            ('A Framework for Video Prediction', '', '我们把视频帧视为时间序列并预测未来帧。', False),
+            ('Forecasting Temporal Knowledge Graphs', '', '本研究对时序知识图谱进行预测。', False),
+            ('Time Series Classification with Augmentation', 'Time series forecasting is another common task.', '', False),
+        ]
+        for title, en, zh, expected in cases:
+            with self.subTest(title=title):
+                self.assertEqual(agent.is_relevant(title, en, zh), expected)
+
+    def test_cross_listed_results_are_screened_once(self):
+        ai = 'cs.AI'
+        lg = 'cs.LG'
+        queries = []
+        details = []
+
+        def server(url):
+            parsed = urlparse(url)
+            if parsed.path == '/':
+                params = parse_qs(parsed.query)
+                queries.append((params['q'][0], params['category'][0]))
+                if params['q'] == ['时序']:
+                    return html.fromstring('<div class="directory-count-value"><strong>0</strong></div>')
+                cards = []
+                for aid, title in [('2611.00001', 'Time Series Forecasting'), ('2611.00002', 'Video Forecasting')]:
+                    meta = {'arxiv_id': aid, 'updated': '2026-11-05', 'categories': [ai, lg],
+                            'arxiv_url': 'https://arxiv.org/abs/' + aid}
+                    cards.append(f'<article class="paper-card"><h2><a>{title}</a></h2>'
+                                 f'<script data-paper-share-json>{json.dumps(meta)}</script></article>')
+                return html.fromstring('<div>' + ''.join(cards) + '</div>')
+            aid = parsed.path.rsplit('/', 1)[-1]
+            details.append(aid)
+            summary = '<section id="paper-summary"><p>网站 AI 总结</p></section>' if aid.endswith('1') else ''
+            return html.fromstring('<div id="paper-abstract-cn"><p class="paper-reader-abstract">'
+                                   '本文研究预测任务，详细介绍模型、训练方法和实验结果，并与已有方法比较。'
+                                   '</p></div>' + summary)
+
+        client = agent.Client(persist_session=False)
+        with patch.object(client, 'get', side_effect=server):
+            data = agent.collect(client, ['time series', '时序'], date(2026, 11, 2), date(2026, 11, 8), [ai, lg])
+        self.assertEqual(queries, [('time series', 'subcat:cs.AI'), ('time series', 'subcat:cs.LG'),
+                                   ('时序', 'subcat:cs.AI'), ('时序', 'subcat:cs.LG')])
+        self.assertEqual(details, ['2611.00001', '2611.00002'])
+        self.assertEqual([p['arxiv_id'] for p in data['papers']], ['2611.00001'])
+        self.assertEqual([p['arxiv_id'] for p in data['excluded_papers']], ['2611.00002'])
+
     def test_next_paper_can_start_before_previous_page_is_full(self):
         papers = []
         for i in (1, 2):
