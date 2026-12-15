@@ -13,6 +13,32 @@ import weekly_report as agent
 
 
 class ReportTests(unittest.TestCase):
+    def test_arxiv_index_uses_site_date_for_new_and_utc_for_revisions(self):
+        def row(aid, day, cat='cs.LG'):
+            return (f'<entry><id>http://arxiv.org/abs/{aid}</id><updated>{day}T18:00:00Z</updated>'
+                    f'<category term="{cat}"/><title>Time Series Forecasting</title>'
+                    '<summary>Time series forecasting using a neural network.</summary></entry>')
+        def page(start, entries):
+            return (f'<feed xmlns="http://www.w3.org/2005/Atom"><startIndex>{start}</startIndex>'
+                    f'<totalResults>5</totalResults>{entries}</feed>').encode()
+        index = unittest.mock.Mock()
+        index.get.side_effect = [
+            page(0, row('2612.00001v2', '2026-12-09') + row('2612.00002v1', '2026-12-08', 'cs.CV')),
+            page(2, row('2612.00003v1', '2026-12-04') + row('2612.00004v2', '2026-12-04') +
+                 row('2612.00005v1', '2026-12-01'))]
+        client = agent.Client(persist_session=False)
+        detail = html.fromstring('<div><time class="paper-reader-published" datetime="2026-12-07"/>'
+                                 '<section id="paper-summary"><p>时序预测</p></section>'
+                                 '<div id="paper-abstract-cn"><p class="paper-reader-abstract">' +
+                                 '测试时间序列预测。' * 5 + '</p></div></div>')
+        with patch.object(client, 'get', return_value=detail) as get:
+            data = agent.collect(client, ['time series', '时序'], date(2026, 12, 7), date(2026, 12, 13),
+                                 ['cs.LG'], index=index)
+        self.assertEqual(get.call_count, 2)
+        self.assertEqual([(p['arxiv_id'], p['date']) for p in data['papers']],
+                         [('2612.00001', '2026-12-09'), ('2612.00003', '2026-12-07')])
+        self.assertIn('start=2', data['searches'][1]['url'])
+
     def test_busy_search_retries_then_splits_week_without_skipping_dates(self):
         client = agent.Client(persist_session=False)
         calls = []

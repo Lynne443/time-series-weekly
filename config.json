@@ -1,6 +1,7 @@
 {
   "keywords": ["time series", "time-series", "forecasting", "时序", "时间序列"],
   "categories": ["cs.AI", "cs.LG", "cs.MA"],
+  "candidate_source": "arxiv_api",
   "include_framework_figures": true,
   "selection_target": 25
 }

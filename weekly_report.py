@@ -18,7 +18,7 @@ from urllib.request import Request, build_opener, HTTPCookieProcessor
 from urllib.error import HTTPError, URLError
 from xml.sax.saxutils import escape
 
-from lxml import html
+from lxml import html, etree
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
@@ -255,25 +255,86 @@ def search_papers(client, keyword, category, start, end):
     return first_url, papers
 
 
-def collect(client, keywords, start, end, categories=()):
+def arxiv_candidates(fetcher, keywords, categories, start, end):
+    """Use the public Atom feed for discovery, including cross-lists and revisions."""
+    subjects = ' OR '.join('cat:' + category for category in categories)
+    terms = ' OR '.join(f'all:"{word}"' if ' ' in word or '-' in word or not word.isascii()
+                        else 'all:' + word for word in keywords)
+    query = f'({subjects}) AND ({terms})'
+    searches, papers = [], {}
+    # A paper submitted before the weekend may be posted on Monday.
+    earliest = start - timedelta(days=4)
+    offset = 0
+    while True:
+        url = 'https://export.arxiv.org/api/query?' + urlencode(dict(
+            search_query=query, sortBy='lastUpdatedDate', sortOrder='descending',
+            start=offset, max_results=100))
+        logging.info('读取 arXiv 公开索引，起始位置 %s', offset)
+        feed = etree.fromstring(fetcher.get(url), parser=etree.XMLParser(resolve_entities=False, no_network=True))
+        rows = feed.findall('{*}entry')
+        total = int(feed.findtext('{*}totalResults'))
+        if not rows or int(feed.findtext('{*}startIndex')) != offset:
+            raise RuntimeError('arXiv 索引分页不完整。')
+        searches.append({'url': url, 'count': len(rows)})
+        for row in rows:
+            match = re.fullmatch(r'https?://arxiv\.org/abs/(\d{4}\.\d{4,5})v(\d+)', row.findtext('{*}id', ''))
+            if not match:
+                raise RuntimeError('arXiv 索引返回了异常条目。')
+            aid, version = match.groups()
+            updated = date.fromisoformat(row.findtext('{*}updated')[:10])
+            cats = [c.get('term') for c in row.findall('{*}category')]
+            if not (earliest if version == '1' else start) <= updated <= end or not set(categories).intersection(cats):
+                continue
+            papers[aid] = dict(arxiv_id=aid, title=' '.join(row.findtext('{*}title').split()),
+                               date=updated.isoformat(), categories=cats, url='https://arxiv.org/abs/' + aid,
+                               status='新提交' if version == '1' else '版本更新',
+                               abstract_en=' '.join(row.findtext('{*}summary', '').split()))
+        offset += len(rows)
+        if updated < earliest or offset >= total:
+            return papers, searches
+
+
+def collect(client, keywords, start, end, categories=(), index=None):
     keywords = [keywords] if isinstance(keywords, str) else keywords
     if not keywords:
         raise ValueError('请设置至少一个检索词。')
     papers, searches = {}, []
-    for keyword in keywords:
-        for category in categories or (None,):
-            url, matches = search_papers(client, keyword, category, start, end)
-            searches.append({'keyword': keyword, 'category': category, 'url': url, 'count': len(matches)})
-            papers.update(matches)
+    if index is not None:
+        papers, searches = arxiv_candidates(index, keywords, categories, start, end)
+    else:
+        for keyword in keywords:
+            for category in categories or (None,):
+                url, matches = search_papers(client, keyword, category, start, end)
+                searches.append({'keyword': keyword, 'category': category, 'url': url, 'count': len(matches)})
+                papers.update(matches)
 
     selected, excluded = [], []
     for i, paper in enumerate(papers.values(), 1):
+        if index is not None and not is_relevant(paper['title'], paper['abstract_en']):
+            excluded.append({key: paper[key] for key in ('arxiv_id', 'title', 'url')})
+            continue
         logging.info('读取标题与摘要 %s/%s: %s', i, len(papers), paper['arxiv_id'])
-        detail = client.get(BASE + '/papers/' + paper['arxiv_id'])
+        try:
+            detail = client.get(BASE + '/papers/' + paper['arxiv_id'])
+        except HTTPError as exc:
+            if index is None or exc.code != 404:
+                raise
+            excluded.append({'arxiv_id': paper['arxiv_id'], 'reason': '网站尚未收录'})
+            continue
+        if index is not None:
+            stamps = detail.xpath('//time[@class="paper-reader-published"]/@datetime')
+            if paper['status'] == '新提交' and stamps and re.fullmatch(r'\d{4}-\d{2}-\d{2}', stamps[0]):
+                paper['date'] = stamps[0]
+            if not start.isoformat() <= paper['date'] <= end.isoformat():
+                excluded.append({'arxiv_id': paper['arxiv_id'], 'reason': '不在周报日期内'})
+                continue
         cn = detail.xpath('//*[@id="paper-abstract-cn"]//*[contains(@class,"paper-reader-abstract")]')
         en = detail.xpath('//*[@id="paper-abstract-en"]//*[contains(@class,"paper-reader-abstract")]')
         paper['abstract_zh'] = text_of(cn[0]) if cn else ''
-        paper['abstract_en'] = text_of(en[0]) if en else ''
+        paper['abstract_en'] = text_of(en[0]) if en else paper.get('abstract_en', '')
+        if index is not None and (len(paper['abstract_zh']) < 30 or not ai_summary_of(detail)):
+            excluded.append({'arxiv_id': paper['arxiv_id'], 'reason': '网站中文摘要或 AI 总结缺失'})
+            continue
         if len(paper['abstract_zh']) < 30:
             raise RuntimeError(f'{paper["arxiv_id"]}: 缺少完整中文摘要，未生成周报。')
         if categories and not is_relevant(paper['title'], paper['abstract_en'], paper['abstract_zh']):
@@ -292,7 +353,10 @@ def collect(client, keywords, start, end, categories=()):
             'start': start.isoformat(), 'end': end.isoformat(),
             'generated_at': datetime.now(TZ).isoformat(), 'search_url': searches[0]['url'],
             'searches': searches, 'excluded_papers': excluded,
-            'date_basis': 'arXivDaily 页面日期（含新提交和版本更新）；同一 arXiv ID 在本周只收录一次。',
+            'candidate_source': 'arxiv_api' if index is not None else 'arxivdaily',
+            'date_basis': ('新稿按 arXivDaily 发布日，修订稿或无完整发布日期的论文按 arXiv 更新日（UTC）。'
+                           if index is not None else 'arXivDaily 页面日期（含新提交和版本更新）。') +
+                          '同一 arXiv ID 每周只收录一次。',
             'papers': sorted(selected, key=lambda p: (p['date'], p['arxiv_id']), reverse=True)}
 
 
@@ -391,7 +455,8 @@ def render(data, output):
                                    backColor=colors.HexColor('#EFF5F9'), borderPadding=8,
                                    spaceBefore=6, spaceAfter=15)
     title = ParagraphStyle('title', parent=body, fontSize=24, leading=34, spaceAfter=14)
-    scope = '检索词：' + escape(data['keyword']) + '　来源：arXivDaily'
+    indexed = data.get('candidate_source') == 'arxiv_api'
+    scope = '检索词：' + escape(data['keyword']) + '　来源：' + ('arXiv、arXivDaily' if indexed else 'arXivDaily')
     if data.get('categories'):
         scope += '　分类：' + escape('、'.join(data['categories']))
     story = [Paragraph('时间序列预测论文周报', title),
@@ -444,7 +509,9 @@ def render(data, output):
                 story.append(Paragraph('模型框架图：' + escape(figure.get('reason', '未在原文识别到明确框架图。')), small))
         story.append(HRFlowable(width='100%', thickness=.5, color=colors.HexColor('#D8E4EC')))
     story.extend([Spacer(1, 16), Paragraph('检索记录', heading)])
-    if data.get('categories'):
+    if indexed:
+        story.append(Paragraph(f'<link href="{escape(data["search_url"])}" color="#1B6D9B">打开 arXiv 公开检索（按更新时间滚动）</link>', small))
+    elif data.get('categories'):
         for category in data['categories']:
             links = [f'<link href="{escape(search["url"])}" color="#1B6D9B">{escape(search["keyword"])}</link>'
                      for search in data['searches'] if search['category'] == category]
@@ -499,8 +566,12 @@ def main():
         start, end = (args.start, args.end) if args.start else previous_week()
         if start > end:
             parser.error('start must be before end')
+        index = None
+        if config.get('candidate_source') == 'arxiv_api':
+            from paper_figures import ArxivFetcher
+            index = ArxivFetcher(ROOT / 'cache' / 'index' / datetime.now(TZ).strftime('%Y%m%d%H'))
         data = collect(client, config.get('keywords') or config['keyword'], start, end,
-                       categories=config.get('categories', ()))
+                       categories=config.get('categories', ()), index=index)
     dest = ROOT / 'reports'
     dest.mkdir(exist_ok=True)
     target = config.get('selection_target')
