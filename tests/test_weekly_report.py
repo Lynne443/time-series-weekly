@@ -13,6 +13,40 @@ import weekly_report as agent
 
 
 class ReportTests(unittest.TestCase):
+    def test_busy_search_retries_then_splits_week_without_skipping_dates(self):
+        client = agent.Client(persist_session=False)
+        calls = []
+
+        def busy(url):
+            params = parse_qs(urlparse(url).query)
+            start, end = params['date_from'][0], params['date_to'][0]
+            calls.append((start, end))
+            if len(calls) == 1:
+                raise agent.HTTPError(url, 503, 'busy', {}, None)
+            meta = {'arxiv_id': start, 'updated': start, 'categories': ['cs.LG'],
+                    'arxiv_url': 'https://arxiv.org/abs/' + start}
+            return html.fromstring('<div><article class="paper-card"><h2><a>Title</a></h2>'
+                                   f'<script data-paper-share-json>{json.dumps(meta)}</script></article></div>')
+
+        with patch.object(client, 'get', side_effect=busy):
+            full, papers = agent.search_papers(client, 'time series', 'cs.LG', date(2026, 12, 7), date(2026, 12, 13))
+        self.assertEqual(calls, [('2026-12-07', '2026-12-13'), ('2026-12-07', '2026-12-10'),
+                                 ('2026-12-11', '2026-12-13')])
+        self.assertEqual(set(papers), {'2026-12-07', '2026-12-11'})
+        self.assertIn('date_to=2026-12-13', full)
+        with patch.object(client, 'get', side_effect=agent.HTTPError(full, 503, 'busy', {}, None)):
+            with self.assertRaises(agent.HTTPError):
+                agent.search_papers(client, 'time series', 'cs.LG', date(2026, 12, 7), date(2026, 12, 7))
+
+    def test_get_honors_server_retry_delay(self):
+        client = agent.Client(persist_session=False)
+        failure = agent.HTTPError(agent.BASE, 503, 'busy', {'Retry-After': '11'}, None)
+        with patch.object(client.opener, 'open', side_effect=failure) as request, patch.object(agent.time, 'sleep') as wait:
+            with self.assertRaises(agent.HTTPError):
+                client.get(agent.BASE)
+        self.assertEqual(request.call_count, 5)
+        wait.assert_any_call(11)
+
     def test_rank_filters_other_targets_and_prioritizes_direct_forecasting(self):
         titles = ['Stream Occupancy Forecasting', 'Forecasting Seismic Wavefields with Flow Matching',
                   'Traffic Forecasting', 'Event Forecasting', 'Long-Term Time-Series Forecasting']

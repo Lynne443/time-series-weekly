@@ -94,7 +94,8 @@ class Client:
         if urlparse(url).netloc != urlparse(BASE).netloc:
             raise RuntimeError('Refusing to request an unexpected host.')
         body = urlencode(data).encode() if data is not None else None
-        for attempt in range(3):
+        delays = (3, 6, 15, 30) if data is None else (3, 6)
+        for attempt in range(len(delays) + 1):
             time.sleep(max(0, 1.2 - (time.monotonic() - self.last_request)))
             self.last_request = time.monotonic()
             try:
@@ -106,13 +107,16 @@ class Client:
                     raise RuntimeError('登录会话已失效。云端请检查 ARXIVDAILY_USERNAME / ARXIVDAILY_PASSWORD；本地请运行 login.cmd。')
                 return html.fromstring(raw, base_url=final_url)
             except HTTPError as e:
-                if e.code not in (429, 500, 502, 503, 504) or attempt == 2:
+                if e.code not in (429, 500, 502, 503, 504) or attempt == len(delays):
                     raise
-                time.sleep(3 * (attempt + 1))
+                retry = (e.headers or {}).get('Retry-After', '')
+                delay = max(delays[attempt], int(retry) if retry.isdigit() else 0)
+                logging.warning('网站返回 HTTP %s，等待 %s 秒后重试。', e.code, delay)
+                time.sleep(delay)
             except (URLError, TimeoutError):
-                if attempt == 2:
+                if attempt == len(delays):
                     raise
-                time.sleep(3 * (attempt + 1))
+                time.sleep(delays[attempt])
 
     def login(self, username, password):
         page = self.get(BASE + '/login')
@@ -203,7 +207,17 @@ def search_papers(client, keyword, category, start, end):
             raise RuntimeError('检测到循环分页，停止以避免生成不完整周报。')
         seen_pages.add(url)
         logging.info('检索 %s / %s，第 %s 页', keyword, category or '全部分类', len(seen_pages))
-        page = client.get(url)
+        try:
+            page = client.get(url)
+        except HTTPError as exc:
+            if exc.code not in (502, 503, 504) or start >= end:
+                raise
+            # Repeat both halves without retaining partial pages from the failed query.
+            mid = start + timedelta(days=(end - start).days // 2)
+            logging.warning('整段检索失败，分段重查 %s 至 %s。', start, end)
+            _, left = search_papers(client, keyword, category, start, mid)
+            _, right = search_papers(client, keyword, category, mid + timedelta(days=1), end)
+            return first_url, {**left, **right}
         if len(seen_pages) == 1:
             count = page.xpath('//*[contains(@class,"directory-count-value")]//strong/text()')
             if count and count[0].replace(',', '').isdigit():
