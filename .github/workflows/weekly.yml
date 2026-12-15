@@ -19,6 +19,7 @@ on:
     paths:
       - 'weekly_report.py'
       - 'paper_figures.py'
+      - 'pdf_framework.py'
       - 'figure_layout.py'
       - 'config.json'
       - 'requirements.txt'
@@ -36,7 +37,7 @@ concurrency:
 jobs:
   weekly-report:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       PYTHONUTF8: '1'
     steps:
@@ -55,7 +56,7 @@ jobs:
         run: python -m pip install -r requirements.txt
       - name: 检查程序
         run: python -m unittest discover -s tests -v
-      - name: 登录、检索并生成 PDF
+      - name: 检索并按相关性精选有框架图的论文
         env:
           ARXIVDAILY_USERNAME: ${{ secrets.ARXIVDAILY_USERNAME }}
           ARXIVDAILY_PASSWORD: ${{ secrets.ARXIVDAILY_PASSWORD }}
@@ -67,7 +68,7 @@ jobs:
           else
             python weekly_report.py --cloud
           fi
-      - name: 核对论文内容、排列顺序和原文链接
+      - name: 核对每篇框架图、论文内容、排列顺序和原文链接
         run: python scripts/verify_report.py reports
       - name: 检查 PDF 能否渲染
         run: |

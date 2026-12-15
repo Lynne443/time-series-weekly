@@ -7,10 +7,41 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from lxml import html
 from pypdf import PdfReader
+from PIL import Image
+from paper_figures import select_illustrated
 import weekly_report as agent
 
 
 class ReportTests(unittest.TestCase):
+    def test_rank_filters_other_targets_and_prioritizes_direct_forecasting(self):
+        titles = ['Stream Occupancy Forecasting', 'Forecasting Seismic Wavefields with Flow Matching',
+                  'Traffic Forecasting', 'Event Forecasting', 'Long-Term Time-Series Forecasting']
+        data = {'papers': [dict(title=t, date='2026-12-04', arxiv_id=str(i),
+                                abstract_en='We forecast future values.', abstract_zh='预测未来数值。')
+                           for i, t in enumerate(titles)]}
+        agent.rank_candidates(data)
+        self.assertEqual([p['title'] for p in data['papers']], [titles[-1], titles[2]])
+
+    def test_shortlist_skips_bad_images_and_backfills_to_target(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            image = Image.new('RGB', (300, 160), 'white')
+            image.save(root / 'blank.png')
+            image.paste('black', (30, 30, 150, 70))
+            image.save(root / 'diagram.png')
+            (root / 'invalid.png').write_bytes(b'broken')
+            def candidate(index, path):
+                return {'arxiv_id': index, 'framework_figure': {
+                    'status': 'available', 'source_url': 'https://arxiv.org/', 'path': path}}
+
+            data = {'papers': [{}, candidate(-1, 'missing.png'), candidate(-2, 'blank.png'),
+                               candidate(-3, 'invalid.png')] + [candidate(i, 'diagram.png') for i in range(35)]}
+            select_illustrated(data, root, 25)
+            self.assertEqual([p['arxiv_id'] for p in data['papers']], list(range(25)))
+            self.assertEqual(data['figure_counts'], {'available': 25})
+            with self.assertRaises(RuntimeError):
+                select_illustrated({'papers': [{}]}, root, 25)
+
     def test_forecast_screen_uses_title_and_bilingual_abstract(self):
         cases = [
             ('Time-Series Forecasting With Transformers', '', '', True),

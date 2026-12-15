@@ -16,10 +16,20 @@ from lxml import html
 from PIL import Image, ImageChops
 
 
-EXTRACTOR_VERSION = 9
+EXTRACTOR_VERSION = 10
+
+
+def misleading_caption(caption):
+    return bool(re.search(
+        r'\bstudy design\b|out-of-sample forecasts|data preprocessing pipeline|'
+        r'data generation pipeline|prediction results|forecasting results|'
+        r'forecast visualization|architecture comparison|location map|'
+        r'error distribution|ablation study|performance comparison', caption[:150], re.I))
 
 
 def caption_score(caption, model_name=''):
+    if misleading_caption(caption):
+        return 0
     value = ' '.join(caption.lower().split())
     if not re.search(r'\b(?:fig(?:ure)?\.?\s*\d+)', value):
         return 0
@@ -190,13 +200,50 @@ def extract_framework(paper, fetcher, output_dir):
             'source_url': source, 'errors': failures}
 
 
-def enrich_figures(data, output_dir, cache_dir):
+def usable_figure(figure, directory):
+    if figure.get('status') != 'available' or not figure.get('source_url') or not figure.get('path'):
+        return False
+    if misleading_caption(figure.get('caption', '')):
+        return False
+    paths = figure.get('paths', [figure['path']])
+    root = Path(directory).resolve()
+    for relative in paths:
+        path = (root / relative).resolve()
+        if not path.is_relative_to(root):
+            return False
+        try:
+            with Image.open(path) as image:
+                image.load()
+                low, high = image.convert('L').getextrema()
+                if high - low < 10:
+                    return False
+        except (OSError, ValueError, Image.DecompressionBombError):
+            return False
+    return bool(paths)
+
+
+def select_illustrated(data, directory, target):
+    selected = []
+    for paper in data['papers']:
+        if usable_figure(paper.get('framework_figure', {}), directory):
+            selected.append(paper)
+            if len(selected) == target:
+                break
+    if not selected:
+        raise RuntimeError('本周没有符合条件且有框架图的论文，暂停发布空周报。')
+    data.update(papers=selected, figures_enabled=True, selection_target=target,
+                figure_counts={'available': len(selected)})
+    logging.info('最终精选 %s 篇，每篇均有框架图', len(selected))
+
+
+def enrich_figures(data, output_dir, cache_dir, target=None):
     from pdf_framework import extract_pdf_framework
 
     output_dir, cache_dir = Path(output_dir), Path(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
     fetcher = ArxivFetcher(cache_dir / 'requests')
     counts = {}
+    usable_count = 0
     for index, paper in enumerate(data['papers'], 1):
         aid = paper['arxiv_id']
         logging.info('读取网站框架图 %s/%s: %s', index, len(data['papers']), aid)
@@ -217,6 +264,10 @@ def enrich_figures(data, output_dir, cache_dir):
         paper['framework_figure'] = result
         counts[result['status']] = counts.get(result['status'], 0) + 1
         logging.info('框架图结果 %s: %s (%s)', aid, result['status'], result.get('method', '-'))
+        if target and usable_figure(result, output_dir):
+            usable_count += 1
+            if usable_count == target:
+                break
     data.update(figures_enabled=True, figure_counts=counts, figure_source='arxivdaily_then_pdf',
                 figures_generated_at=datetime.now(timezone.utc).isoformat())
     logging.info('框架图统计：%s', counts)

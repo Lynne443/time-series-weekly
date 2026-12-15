@@ -282,6 +282,63 @@ def collect(client, keywords, start, end, categories=()):
             'papers': sorted(selected, key=lambda p: (p['date'], p['arxiv_id']), reverse=True)}
 
 
+DIRECT_FORECAST = re.compile(
+    r'\btime[\s‐‑–-]+series(?:\s+\w+){0,2}\s+(?:forecast\w*|prediction)\b|'
+    r'\bforecast\w* (?:of |for )?(?:\w+ ){0,2}time[\s-]+series\b|'
+    r'(?:时间序列|时序)(?:数据|的|多步|长期|概率|数值){0,2}预测', re.I)
+SERIES_TERMS = re.compile(r'\btime[\s‐‑–-]+series\b|时间序列|时序数据', re.I)
+NUMERIC_TARGET = re.compile(
+    r'\b(?:traffic|drainage flow|streamflow|runoff|load|power|energy|electricity|demand|solar|wind|'
+    r'prices?|sales|weather|precipitation|temperature|glucose|liquidity|emissions|rainfall|'
+    r'consumption|volatility|exchange rates?|water level|irradiance|discharge)\b|'
+    r'负荷|电价|能耗|光伏|风速|流量|需求量|股价|销量|径流|气温|温度|血糖|降水|排放量', re.I)
+OTHER_TARGET = re.compile(
+    r'\b(?:occupancy|motion|trajectory|trajectories|video|action anticipation|'
+    r'world models?|interaction order|outbreaks?|remaining useful life|event streams?|'
+    r'point processes?|3d detection|flood detection|temporal knowledge graphs?)\b|'
+    r'占用预测|视频生成|轨迹预测|动作预测|世界模型|事件发生|剩余使用寿命', re.I)
+
+
+def forecast_score(paper):
+    """Favor explicit time-series forecasting over incidental benchmark mentions."""
+    title = paper['title']
+    if OTHER_FORECAST.search(title) or OTHER_TARGET.search(title):
+        return 0
+    if DIRECT_FORECAST.search(title):
+        return 100
+    if NON_FORECAST_TITLE.search(title):
+        return 0
+    abstract = paper.get('abstract_en', '') + '。' + paper.get('abstract_zh', '')
+    summary = paper.get('ai_summary', '')
+    title_task = FORECAST_TASK.search(title)
+    if title_task and SERIES_TERMS.search(title):
+        return 95
+    if DIRECT_FORECAST.search(summary) or DIRECT_FORECAST.search(abstract[:300]):
+        return 90
+    if title_task and SERIES_TERMS.search(abstract):
+        return 85
+    if SERIES_TERMS.search(title) and FORECAST_TASK.search(summary):
+        return 80
+    if title_task and NUMERIC_TARGET.search(title) and FORECAST_TASK.search(abstract):
+        if re.search(r'\b(?:traffic|load|solar|wind|demand|temperature|glucose|electricity)\b', title, re.I):
+            return 78
+        return 75
+    if DIRECT_FORECAST.search(abstract) and FORECAST_TASK.search(summary):
+        return 70
+    if NUMERIC_TARGET.search(summary) and re.search(r'多步预测|多步预报|预测未来数值', summary):
+        return 65
+    return 0
+
+
+def rank_candidates(data):
+    for paper in data['papers']:
+        paper['relevance_score'] = forecast_score(paper)
+    ranked = [p for p in data['papers'] if p['relevance_score']]
+    ranked.sort(key=lambda p: (p['relevance_score'], p['date'], p['arxiv_id']), reverse=True)
+    logging.info('聚焦时间序列预测后保留 %s 篇候选', len(ranked))
+    data['papers'] = ranked
+
+
 def render(data, output):
     font = Path(os.environ.get('REPORT_CJK_FONT') or (
         str(Path(os.environ.get('WINDIR', 'C:/Windows')) / 'Fonts' / 'msyh.ttc')
@@ -331,7 +388,11 @@ def render(data, output):
              HRFlowable(width='100%', thickness=1, color=colors.HexColor('#D8E4EC')), Spacer(1, 10)]
     if not data['papers']:
         story.append(Paragraph('本统计周期内未检索到匹配论文。', body))
-    if data.get('figures_enabled'):
+    if data.get('selection_target'):
+        story.append(Paragraph('按时间序列预测相关性排序，每篇均附模型或方法框架图。', small))
+        if len(data['papers']) < 20:
+            story.append(Paragraph('本周符合主题且有可用框架图的论文不足 20 篇，按实际数量收录。', small))
+    elif data.get('figures_enabled'):
         counts = data.get('figure_counts', {})
         story.append(Paragraph(f'框架图：已附 {counts.get("available", 0)} 篇；其余论文在文末标明缺失或暂无法获取。', small))
     for n, p in enumerate(data['papers'], 1):
@@ -428,9 +489,17 @@ def main():
                        categories=config.get('categories', ()))
     dest = ROOT / 'reports'
     dest.mkdir(exist_ok=True)
-    if args.add_figures or (not args.render_json and config.get('include_framework_figures', True)):
+    target = config.get('selection_target')
+    if target:
+        if not isinstance(target, int) or not 20 <= target <= 30:
+            raise ValueError('精选篇数必须在 20 至 30 之间。')
+        rank_candidates(data)
+    if args.add_figures or (not args.render_json and (target or config.get('include_framework_figures', True))):
         from paper_figures import enrich_figures
-        data = enrich_figures(data, dest, ROOT / 'cache' / 'framework_figures')
+        data = enrich_figures(data, dest, ROOT / 'cache' / 'framework_figures', target=target)
+    if target:
+        from paper_figures import select_illustrated
+        select_illustrated(data, dest, target)
     stem = f'time_series_forecasting_{data["start"]}_{data["end"]}'
     (dest / (stem + '.json')).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
     output = dest / (stem + '.pdf')

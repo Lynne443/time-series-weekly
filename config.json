@@ -1,5 +1,6 @@
 {
   "keywords": ["time series", "time-series", "forecasting", "时序", "时间序列"],
   "categories": ["cs.AI", "cs.LG", "cs.MA"],
-  "include_framework_figures": true
+  "include_framework_figures": true,
+  "selection_target": 25
 }
