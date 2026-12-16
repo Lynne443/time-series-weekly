@@ -5,7 +5,7 @@ from urllib.error import HTTPError, URLError
 
 import pymupdf as fitz
 
-from paper_figures import caption_score, figure_number, save_image
+from paper_figures import caption_score, describes_model_flow, figure_number, save_image
 
 
 def framework_score(caption, model_name):
@@ -14,6 +14,8 @@ def framework_score(caption, model_name):
     if re.search(r'\b(?:survey|taxonomy|benchmark|decision flowchart|standard .* pipeline|'
                  r'synthetic .* pipeline|component dominance|results|comparison|motivation|ablation)\b', opening, re.I):
         return 0
+    if describes_model_flow(opening, model_name):
+        return caption_score(caption, model_name)
     if re.match(r'^(?:the )?(?:overall |proposed )?(?:model |method |system )?(?:architecture|framework)\b', opening, re.I):
         return 20 + caption_score(caption, model_name)
     if re.match(r'^(?:the )?(?:overall |proposed )?(?:model|method) overview\b', opening, re.I):
@@ -111,11 +113,22 @@ def figure_clip(page, caption_rect):
     if boundary.width < 110 or boundary.height < 45:
         return None
     top = max(20, boundary.y0-7)
+    # Ignore a running title above a page-wide rule joined to the diagram.
+    if top < 75:
+        for drawing in page.get_drawings():
+            rule = drawing['rect']
+            if top <= rule.y0 < 75 and rule.width > page.rect.width * .7 and rule.height < 1.5:
+                if any(top <= row['bbox'][1] < rule.y0 and row['bbox'][3] <= rule.y0
+                       and row['bbox'][2] - row['bbox'][0] > page.rect.width * .4 for row in text_lines):
+                    top = rule.y1 + 1
     # Paragraph lines just above a diagram can fall inside generous graphic bounds.
     for line in text_lines:
         rect = fitz.Rect(line['bbox'])
         text = ''.join(span['text'] for span in line.get('spans', []))
-        if len(text) >= 75 and rect.width > (right-left)*.6 and top <= rect.y0 < top+50:
+        heading = re.match(r'^\s*[A-Z]\.\s+[A-Z][a-z]+ ', text) and rect.y1 <= original.y0
+        if heading and rect.x0 < right and rect.x1 > left and top - 15 <= rect.y0 < top + 25:
+            top = max(top, rect.y1 + 1)
+        elif len(text) >= 75 and rect.width > (right-left)*.6 and top <= rect.y0 < top+50:
             top = max(top, rect.y1+4)
     return fitz.Rect(max(left, boundary.x0-9), top,
                      min(right, boundary.x1+9), min(caption_rect.y0-2, boundary.y1+10))

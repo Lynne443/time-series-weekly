@@ -7,6 +7,18 @@ from paper_figures import ArxivFetcher, caption_score, catalog_candidates, websi
 
 
 class FigureTests(unittest.TestCase):
+    def test_method_diagrams_without_the_word_architecture(self):
+        from pdf_framework import framework_score
+        for scorer in (framework_score, caption_score):
+            for caption in ('The backbone (gray) and covariate adapter (yellow) of a predictor.',
+                            'Training and inference with ExoMend.', 'IRMA forecasting overview.',
+                            'Overview of the Native Sparse Time Attention mechanism.',
+                            'Flow chart of robust LSTM.'):
+                self.assertGreaterEqual(scorer('Figure 2: ' + caption, 'IRMA'), 10, caption)
+            for caption in ('Performance of the backbone and adapter.', 'Training and inference costs.',
+                            'Overview of attention mechanism results.', 'Dataset overview.'):
+                self.assertLess(scorer('Figure 3: ' + caption, 'IRMA'), 10, caption)
+
     def test_architecture_beats_motivation_and_results(self):
         self.assertGreaterEqual(caption_score('Figure 2: The architecture of our model.'), 10)
         self.assertLess(caption_score('Figure 1: Motivation of the framework.'), 10)

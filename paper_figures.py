@@ -16,7 +16,7 @@ from lxml import html
 from PIL import Image, ImageChops
 
 
-EXTRACTOR_VERSION = 10
+EXTRACTOR_VERSION = 11
 
 
 def misleading_caption(caption):
@@ -24,7 +24,22 @@ def misleading_caption(caption):
         r'\bstudy design\b|out-of-sample forecasts|data preprocessing pipeline|'
         r'data generation pipeline|prediction results|forecasting results|'
         r'forecast visualization|architecture comparison|location map|'
-        r'error distribution|ablation study|performance comparison', caption[:150], re.I))
+        r'error distribution|ablation study|performance comparison|'
+        r'training and inference (?:costs?|times?|latency|speed|memory|efficiency)\b', caption[:150], re.I))
+
+
+def describes_model_flow(description, model_name=''):
+    """Identify method diagrams described by their components or operation."""
+    if re.search(r'\b(?:results?|accuracy|costs?|latency|runtime|curves?|comparison|'
+                 r'benchmark|dataset|ablation|performance|errors?|examples?)\b', description, re.I):
+        return False
+    if model_name and re.match(re.escape(model_name) + r'\s+forecasting overview\b', description, re.I):
+        return True
+    return bool(re.search(
+        r'\bbackbone\b.{0,65}\badapter\b|^training and inference (?:with|of|for)\b|'
+        r'^overview of (?:the )?[\w -]{1,65}attention mechanism\b|'
+        r'^flow ?chart of .{0,55}\b(?:lstm|gru|transformer|forecaster|forecasting model)\b',
+        description, re.I))
 
 
 def caption_score(caption, model_name=''):
@@ -35,7 +50,7 @@ def caption_score(caption, model_name=''):
         return 0
     body = re.sub(r'^.*?\bfig(?:ure)?\.?\s*\d+\s*[:.]*\s*', '', value, count=1)
     description = re.split(r'[.!?]\s+', body, maxsplit=1)[0][:220]
-    score = 0
+    score = 17 if describes_model_flow(description, model_name) else 0
     for pattern, points in [
         (r'\barchitec(?:ture\b|-)', 14), (r'\bframework\b', 13),
         (r'\bpipeline\b|\bworkflow\b|flowchart|flow chart|flow of information', 12),
@@ -253,7 +268,7 @@ def enrich_figures(data, output_dir, cache_dir, target=None):
         if record.exists() and time.time()-record.stat().st_mtime < 86400:
             cached = json.loads(record.read_text(encoding='utf-8'))
             if (cached.get('extractor_version') == EXTRACTOR_VERSION and cached.get('catalog_signature') == signature
-                and (cached.get('status') != 'available' or all((output_dir/path).is_file() for path in cached.get('paths', [])))):
+                and (cached.get('status') != 'available' or usable_figure(cached, output_dir))):
                 result = cached
         if result is None:
             result = extract_framework(paper, fetcher, output_dir)
